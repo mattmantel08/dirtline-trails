@@ -1,0 +1,99 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Dirtline Trails</title>
+<style>
+body{margin:auto;max-width:960px;background:#101b1b;color:#eef6eb;font:16px system-ui;padding:3vw}header,nav,section{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}strong{letter-spacing:3px;font-style:italic}em,p{color:#b5db93}button,label,select{font:inherit;background:#263c39;color:inherit;padding:11px;border:0;border-radius:12px;cursor:pointer}#rec{background:#c3fa84;color:#132421;font-weight:bold}svg{width:100%;background:linear-gradient(#88ae9520 1px,transparent 1px),linear-gradient(90deg,#88ae9520 1px,transparent 1px),#192e2b;background-size:32px 32px;border-radius:22px}section{margin:14px 0}article{flex:1;color:#adc6bc;white-space:nowrap;font-size:13px}b{display:block;color:white;font-size:clamp(20px,4vw,32px)}small{color:#abc3b9}
+</style>
+<header><strong><em>▲</em> DIRTLINE / TRAILS</strong><button id=rec>● Record ride</button></header>
+<p id=msg role=status>Import a GPX track or try the sample loop.</p>
+<svg viewBox="0 0 640 280"><text x="605" y="30" fill="#abc3b9">↑ N</text><g id=plot></g></svg>
+<section id=stats></section>
+<nav><label>Import GPX<input id=file type=file hidden accept=".gpx,.xml"></label><button id=demo>Sample loop</button><button id=save>Save ride</button><select id=rides aria-label="Saved rides"></select><button id=follow>Follow trail</button><button id=out>Export GPX</button></nav>
+<p id=guide></p><small>North up · Green start · Orange finish · Blue GPS position. Keep the page open during recording. Saved rides stay in this browser.</small>
+<script>
+const el=id=>document.getElementById(id), say=s=>el('msg').textContent=s
+let track=[],watch=null,mode='',saved=[]
+try{saved=JSON.parse(localStorage.dirtline||'[]')}catch{}
+function menu(){el('rides').replaceChildren(new Option('Saved rides',''),...saved.map((r,i)=>new Option(r.name,i)))}
+menu()
+const rad=Math.PI/180
+function metres(a,b){
+ const h=Math.sin((a.y-b.y)*rad/2)**2+Math.cos(a.y*rad)*Math.cos(b.y*rad)*Math.sin((a.x-b.x)*rad/2)**2
+ return 12742000*Math.asin(Math.sqrt(Math.min(1,h)))
+}
+function draw(gps){
+ let d=0,t=0,idle=0,max=0,valid=true,points=track.flat()
+ for(const seg of track)seg.slice(1).forEach((b,i)=>{
+  const a=seg[i],m=metres(a,b),s=(b.t-a.t)/1000
+  d+=m
+  if(!(s>0)||a.t==null||b.t==null){valid=false;return}
+  t+=s;max=Math.max(max,3.6*m/s);if(m/s<0.83)idle+=s
+ })
+ const clock=s=>Math.floor(s/60)+'m '+Math.floor(s%60)+'s'
+ el('stats').innerHTML=['Distance · km','Avg · km/h','Peak · km/h','Duration','Idle'].map((k,i)=>'<article>'+k+'<b>'+(i&&(!valid||!t)?'—':[ (d/1000).toFixed(2),(3.6*d/t).toFixed(1),max.toFixed(1),clock(t),clock(idle)][i])+'</b></article>').join('')
+ if(gps)points.push(gps)
+ const plot=el('plot');plot.innerHTML=''
+ if(!points.length)return
+ let l=Infinity,r=-Infinity,u=-Infinity,b=Infinity
+ for(const p of points){l=Math.min(l,p.x);r=Math.max(r,p.x);u=Math.max(u,p.y);b=Math.min(b,p.y)}
+ const c=Math.cos((u+b)*rad/2),z=Math.min(580/((r-l)*c||1e-8),230/(u-b||1e-8),600000)
+ const xy=p=>[320+(p.x-(r+l)/2)*z*c,140+((u+b)/2-p.y)*z]
+ const dot=(p,color)=>{let [x,y]=xy(p);return '<circle cx="'+x+'" cy="'+y+'" r="6" fill="'+color+'" stroke="#fff"/>'}
+ plot.innerHTML=track.map(s=>'<polyline fill="none" stroke="#bbf582" stroke-width="4" stroke-linejoin="round" points="'+s.map(xy).join(' ')+'"/>').join('')+dot(points[0],'#69be42')+dot(track.flat().at(-1),'#ff9355')+(gps?dot(gps,'#318bff'):'')
+}
+function stop(){
+ if(watch!=null)navigator.geolocation.clearWatch(watch)
+ watch=null;mode='';el('rec').textContent='● Record ride';el('follow').textContent='Follow trail';el('guide').textContent=''
+}
+function load(data,title){stop();track=data;draw();say(title)}
+el('demo').onclick=()=>load([Array.from({length:61},(_,i)=>{
+ let a=i/10;return {x:-80+.006*Math.cos(a)+.001*Math.sin(4*a),y:43+.003*Math.sin(a)+.0005*Math.cos(5*a),t:1700000000000+i*10000}
+})],'Sample loop · synthetic data')
+el('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;e.target.value=''
+ try{
+ if(f.size>10000000)throw Error()
+ const doc=new DOMParser().parseFromString(await f.text(),'application/xml')
+ const all=(node,name)=>Array.from(node.getElementsByTagNameNS('*',name))
+ const data=all(doc,'trkseg').map(s=>all(s,'trkpt').map(p=>{
+ const attr=k=>Number(p.getAttribute(k)?.trim()||NaN)
+ const x=attr('lon'),y=attr('lat'),t=Date.parse(all(p,'time')[0]?.textContent)
+ if(!(Math.abs(x)<=180&&Math.abs(y)<=90))throw Error()
+ return {x,y,t:isFinite(t)?t:null}
+ })).filter(s=>s.length)
+ if(!data.length||doc.querySelector('parsererror'))throw Error()
+ load(data,f.name)
+ }catch{say('Choose a valid GPX track under 10 MB.')}
+}
+function start(kind){
+ if(mode===kind){stop();draw();say('Stopped · Save or export before switching rides.');return}
+ if(kind==='follow'&&!track.flat().length)return say('Load a trail first.')
+ if(!navigator.geolocation)return say('GPS needs HTTPS or localhost.')
+ stop();mode=kind
+ el(kind).textContent='Stop';say('Waiting for GPS…')
+ let first=true
+ watch=navigator.geolocation.watchPosition(({coords:q,timestamp:t})=>{
+ const p={x:q.longitude,y:q.latitude,t}
+ if(kind==='rec'){
+ if(first)track=[[]]
+ track[0].push(p)
+ }else{
+ const near=track.flat().reduce((a,b)=>metres(a,p)<metres(b,p)?a:b)
+ const bearing=(360+Math.atan2((near.x-p.x)*Math.cos(p.y*rad),near.y-p.y)/rad)%360
+ el('guide').textContent=Math.round(metres(near,p))+' m to nearest track point · '+Math.round(bearing)+'° from north'
+ }
+ first=false;draw(p);say((kind==='rec'?'Recording':'Following')+' · GPS ±'+Math.round(q.accuracy)+' m')
+ },e=>{stop();say(e.message)},{enableHighAccuracy:true})
+}
+for(const k of ['rec','follow'])el(k).onclick=()=>start(k)
+el('save').onclick=()=>{
+ if(!track.flat().length)return say('Load or record a ride first.')
+ const name=prompt('Ride name',new Date().toLocaleString());if(!name)return
+ try{const json=JSON.stringify([...saved,{name,track}]);localStorage.dirtline=json;saved=JSON.parse(json);menu();say('Saved on this device.')}catch{say('Storage unavailable. Export GPX instead.')}
+}
+el('rides').onchange=e=>{const r=saved[e.target.value];if(r)load(structuredClone(r.track),r.name)}
+el('out').onclick=()=>{
+ if(!track.flat().length)return say('Load or record a ride first.')
+ const xml='<gpx xmlns="http://www.topografix.com/GPX/1/1" creator="Dirtline" version="1.1"><trk>'+track.map(s=>'<trkseg>'+s.map(p=>'<trkpt lat="'+p.y+'" lon="'+p.x+'">'+(p.t==null?'':'<time>'+new Date(p.t).toISOString()+'</time>')+'</trkpt>').join('')+'</trkseg>').join('')+'</trk></gpx>'
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([xml],{type:'application/gpx+xml'}));a.download='ride.gpx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+draw()
+</script>
